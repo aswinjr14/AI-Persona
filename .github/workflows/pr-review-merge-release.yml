@@ -75,3 +75,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body-file review_summary.md
+  approve-and-merge:
+    needs: code-review
+    runs-on: ubuntu-latest
+    environment: pr-approval
+    steps:
+      - name: Merge PR to main
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          echo "Approval received. Merging PR #$PR_NUMBER..."
+          gh pr merge "$PR_NUMBER" --repo "${{ github.repository }}" --squash --delete-branch
