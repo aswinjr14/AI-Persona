@@ -13,13 +13,65 @@ permissions:
   pull-requests: write
 
 jobs:
-  verify-trigger:
+  code-review:
     runs-on: ubuntu-latest
     steps:
-      - name: Confirm PR input received
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch PR metadata and run basic checks
+        id: review
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "Trigger received for PR #$PR_NUMBER"
-          gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json number,title,state,headRefName,baseRefName
+          set -e
+          echo "### Automated Basic Code Review (PR #$PR_NUMBER)" > review_summary.md
+          echo "" >> review_summary.md
+
+          # Fetch PR diff
+          gh pr diff "$PR_NUMBER" --repo "${{ github.repository }}" > pr.diff || true
+
+          # 1. File stats
+          FILES_CHANGED=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json changedFiles -q '.changedFiles')
+          ADDITIONS=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json additions -q '.additions')
+          DELETIONS=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json deletions -q '.deletions')
+
+          echo "- **Files changed:** $FILES_CHANGED (\`+$ADDITIONS\` / \`-$DELETIONS\`)" >> review_summary.md
+
+          WARNINGS=0
+
+          # 2. Check for leftover conflict markers
+          if grep -nE '^\+.*(<<<<<<<|=======|>>>>>>>)' pr.diff > /dev/null; then
+            echo "- **Warning:** Potential merge conflict markers found in diff." >> review_summary.md
+            WARNINGS=$((WARNINGS + 1))
+          fi
+
+          # 3. Check for common debug prints / TODOs
+          if grep -nE '^\+.*(console\.log\(|print\(|debugger;|TODO:|FIXME:)' pr.diff > /dev/null; then
+            echo "- **Warning:** Debug statements or \`TODO\`/\`FIXME\` comments found in added lines." >> review_summary.md
+            WARNINGS=$((WARNINGS + 1))
+          fi
+
+          # 4. Basic secret pattern check
+          if grep -niE '^\+.*(password|secret|api_key|token)\s*[:=]\s*["'\''][^"'\'']{6,}' pr.diff > /dev/null; then
+            echo "- **Warning:** Possible hardcoded secret or API key detected. Please verify before merging." >> review_summary.md
+            WARNINGS=$((WARNINGS + 1))
+          fi
+
+          if [ "$WARNINGS" -eq 0 ]; then
+            echo "- **Status:** No basic issues detected." >> review_summary.md
+          else
+            echo "- **Status:** $WARNINGS warning(s) flagged for human review." >> review_summary.md
+          fi
+
+          cat review_summary.md
+
+      - name: Post review comment to PR
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body-file review_summary.md
